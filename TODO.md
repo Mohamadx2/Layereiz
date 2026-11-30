@@ -10,7 +10,12 @@
 - [x] Users can reorder layers to control front-to-back composition.
 - [x] Users can reset layer edits without losing the uploaded source image.
 - [x] Users can export the edited illustration as a downloadable image.
+- [x] Users can export a Photoshop-readable layered PSD with the current detected regions.
+- [x] Users can export a named-layer SVG composition for Illustrator or Inkscape.
+- [x] Users can export Illustrator-compatible flattened EPS artwork.
+- [x] The README documents supported export formats and explains raster-versus-vector limitations.
 
 ## Delivery
 - [x] The project runs on the configured Preview port.
 - [x] The project is saved to the canonical GitHub-connected repository.
+- [x] The GitHub repository description and topics describe LayerForge's cartoon-layer and export workflow.

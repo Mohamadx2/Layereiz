@@ -15,6 +15,7 @@ type Layer = {
 }
 
 type PaletteEntry = { key: string; color: [number, number, number]; count: number }
+type ExportFormat = 'png' | 'svg' | 'psd' | 'eps'
 
 const demoSvg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 720 720">
@@ -117,6 +118,75 @@ function buildLayers(imageData: ImageData): Layer[] {
   }).reverse()
 }
 
+function downloadBlob(name: string, blob: Blob) {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = name
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+function layerRgba(layer: Layer, width: number, height: number) {
+  const rgba = new Uint8ClampedArray(layer.pixels)
+  const [r, g, b] = hexToRgb(layer.color)
+  const alphaScale = layer.visible ? layer.opacity : 0
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (rgba[i + 3] > 0) {
+      rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b
+      rgba[i + 3] = Math.round(rgba[i + 3] * alphaScale)
+    }
+  }
+  return new ImageData(rgba, width, height)
+}
+
+function layerPngDataUrl(layer: Layer, width: number, height: number) {
+  const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height
+  canvas.getContext('2d')?.putImageData(layerRgba(layer, width, height), 0, 0)
+  return canvas.toDataURL('image/png')
+}
+
+function escapeXml(value: string) {
+  return value.replace(/[<>&'\"]/g, (character) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[character] ?? character))
+}
+
+function exportSvg(layers: Layer[], width: number, height: number) {
+  const groups = layers.map((layer) => `  <g id="${escapeXml(layer.id)}" inkscape:groupmode="layer" inkscape:label="${escapeXml(layer.name)}" opacity="${layer.opacity}" style="display:${layer.visible ? 'inline' : 'none'}"><image width="${width}" height="${height}" href="${layerPngDataUrl(layer, width, height)}" /></g>`).join('\n')
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><title>LayerForge layered artwork</title><metadata>Layered SVG export. Embedded artwork remains raster-based; use vector tracing in Illustrator or Inkscape for path geometry.</metadata>\n${groups}\n</svg>`
+  return new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
+}
+
+function writeU16(value: number) { return new Uint8Array([(value >> 8) & 255, value & 255]) }
+function writeU32(value: number) { return new Uint8Array([(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255]) }
+function writeI32(value: number) { return writeU32(value >>> 0) }
+function ascii(value: string) { return new TextEncoder().encode(value) }
+function concatBytes(...parts: Uint8Array[]) { const total = parts.reduce((sum, part) => sum + part.length, 0); const result = new Uint8Array(total); let offset = 0; parts.forEach((part) => { result.set(part, offset); offset += part.length }); return result }
+function paddedPascal(value: string) { const bytes = ascii(value.slice(0, 255)); const raw = concatBytes(new Uint8Array([bytes.length]), bytes); return concatBytes(raw, new Uint8Array((4 - (raw.length % 4)) % 4)) }
+
+function exportPsd(layers: Layer[], width: number, height: number, composite: ImageData) {
+  const records: Uint8Array[] = []; const channelData: Uint8Array[] = []
+  layers.forEach((layer) => {
+    const data = layerRgba(layer, width, height).data
+    const channels = [0, 1, 2, 3].map((channel) => { const plane = new Uint8Array(width * height); for (let pixel = 0; pixel < width * height; pixel += 1) plane[pixel] = data[pixel * 4 + channel]; return plane })
+    const descriptors = channels.map((plane, index) => concatBytes(writeU16(index === 3 ? 0xFFFF : index), writeU32(plane.length + 2)))
+    const extra = concatBytes(writeU32(0), writeU32(0), paddedPascal(layer.name))
+    records.push(concatBytes(writeI32(0), writeI32(0), writeI32(height), writeI32(width), writeU16(4), ...descriptors, ascii('8BIM'), ascii('norm'), new Uint8Array([Math.round(layer.opacity * 255), 0, 0, 0]), writeU32(extra.length), extra))
+    channels.forEach((plane) => channelData.push(concatBytes(writeU16(0), plane)))
+  })
+  const layerInfo = concatBytes(writeU16(layers.length), ...records, ...channelData); const padded = layerInfo.length % 2 ? concatBytes(layerInfo, new Uint8Array([0])) : layerInfo
+  const header = concatBytes(ascii('8BPS'), writeU16(1), new Uint8Array(6), writeU16(4), writeU32(height), writeU32(width), writeU16(8), writeU16(3), writeU32(0), writeU32(0))
+  const layerMask = concatBytes(writeU32(padded.length + 8), writeU32(padded.length), padded, writeU32(0))
+  const merged = concatBytes(writeU16(0), ...[0, 1, 2, 3].map((channel) => { const plane = new Uint8Array(width * height); for (let pixel = 0; pixel < width * height; pixel += 1) plane[pixel] = composite.data[pixel * 4 + channel]; return plane }))
+  return new Blob([concatBytes(header, layerMask, merged)], { type: 'image/vnd.adobe.photoshop' })
+}
+
+function exportEps(width: number, height: number, composite: ImageData) {
+  let hex = ''; for (let index = 0; index < composite.data.length; index += 4) hex += [composite.data[index], composite.data[index + 1], composite.data[index + 2]].map((value) => value.toString(16).padStart(2, '0')).join('')
+  const lines = hex.match(/.{1,120}/g)?.join('\n') ?? ''
+  const eps = `%!PS-Adobe-3.0 EPSF-3.0\n%%Creator: LayerForge\n%%Title: LayerForge artwork export\n%%BoundingBox: 0 0 ${width} ${height}\n%%LanguageLevel: 3\n%%EndComments\n/picstr 3 string def\n${width} ${height} 8\n[${width} 0 0 -${height} 0 ${height}]\n{currentfile picstr readhexstring pop} false 3 colorimage\n${lines}\nshowpage\n%%EOF\n`
+  return new Blob([eps], { type: 'application/postscript' })
+}
+
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
   const paths: Record<string, string> = {
     spark: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zm6.5 12.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z',
@@ -152,6 +222,7 @@ function App() {
   const [isOriginal, setIsOriginal] = useState(false)
   const [dragActive, setDragActive] = useState(false)
   const [isProcessing, setIsProcessing] = useState(false)
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('png')
   const [notice, setNotice] = useState('Demo artwork loaded — try editing a layer')
 
   const selectedLayer = useMemo(() => layers.find((layer) => layer.id === selectedId) ?? layers[0], [layers, selectedId])
@@ -277,6 +348,29 @@ function App() {
     }, 'image/png')
   }
 
+  const exportArtwork = (format: ExportFormat = exportFormat) => {
+    const baseName = sourceLabel || 'layerforge-artwork'
+    if (format === 'png') { exportPng(); return }
+    if (format === 'svg') {
+      downloadBlob(`${baseName}-layers.svg`, exportSvg(layers, canvasSize.width, canvasSize.height))
+      setNotice('Layered SVG exported — named layer groups are ready for Illustrator or Inkscape')
+      return
+    }
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const flattened = document.createElement('canvas'); flattened.width = canvasSize.width; flattened.height = canvasSize.height
+    const context = flattened.getContext('2d'); if (!context) return
+    context.fillStyle = '#ffffff'; context.fillRect(0, 0, flattened.width, flattened.height); context.drawImage(canvas, 0, 0)
+    const composite = context.getImageData(0, 0, flattened.width, flattened.height)
+    if (format === 'psd') {
+      downloadBlob(`${baseName}-layers.psd`, exportPsd(layers, canvasSize.width, canvasSize.height, composite))
+      setNotice('Layered PSD exported — individual detected regions are available in Photoshop')
+    } else {
+      downloadBlob(`${baseName}-artwork.eps`, exportEps(canvasSize.width, canvasSize.height, composite))
+      setNotice('EPS exported — Illustrator-compatible flattened artwork downloaded')
+    }
+  }
+
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault()
     setDragActive(false)
@@ -300,7 +394,7 @@ function App() {
         <div className="topbar-center"><span className="status-dot" /> Local workspace <span className="status-divider" /> v0.1 preview</div>
         <div className="topbar-actions">
           <button className="ghost-button" onClick={resetEdits}><Icon name="refresh" size={16} /> Reset edits</button>
-          <button className="primary-button" onClick={exportPng}><Icon name="download" size={16} /> Export PNG</button>
+          <div className="export-control"><select value={exportFormat} onChange={(event) => setExportFormat(event.target.value as ExportFormat)} aria-label="Export format"><option value="png">PNG</option><option value="svg">SVG layers</option><option value="psd">PSD layers</option><option value="eps">EPS</option></select><button className="primary-button" onClick={() => exportArtwork()}><Icon name="download" size={16} /> Export</button></div>
           <button className="avatar-button" aria-label="Workspace settings"><Icon name="settings" size={17} /></button>
         </div>
       </header>
@@ -336,7 +430,7 @@ function App() {
               {!isProcessing && <div className="canvas-caption"><span className="caption-chip"><span className="tiny-check"><Icon name="check" size={10} /></span> Auto-detected</span><span>Drag an image here to replace</span></div>}
             </div>
           </div>
-          <div className="workspace-footer"><div className="footer-file"><span className="file-icon"><Icon name="image" size={16} /></span><div><strong>{imageName}</strong><small>Source stays local in your browser</small></div></div><div className="footer-actions"><button className="subtle-button" onClick={() => fileInputRef.current?.click()}><Icon name="upload" size={15} /> Replace image</button><button className="subtle-button" onClick={exportPng}><Icon name="download" size={15} /> Download</button></div></div>
+          <div className="workspace-footer"><div className="footer-file"><span className="file-icon"><Icon name="image" size={16} /></span><div><strong>{imageName}</strong><small>Source stays local in your browser</small></div></div><div className="footer-actions"><button className="subtle-button" onClick={() => fileInputRef.current?.click()}><Icon name="upload" size={15} /> Replace image</button><button className="subtle-button" onClick={() => exportArtwork()}><Icon name="download" size={15} /> Download {exportFormat.toUpperCase()}</button></div></div>
         </section>
 
         <aside className="inspector">

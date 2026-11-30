@@ -15,6 +15,10 @@ button { cursor: pointer; }
 .status-dot, .mini-dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 3px rgba(99,220,201,.14); }
 .status-divider { display: inline-block; width: 1px; height: 13px; margin: 0 12px -2px; background: var(--line); }
 .topbar-actions { display: flex; align-items: center; gap: 10px; }
+.export-control { display: flex; align-items: stretch; overflow: hidden; border-radius: 9px; box-shadow: 0 5px 12px rgba(48,40,74,.16); }
+.export-control select { min-width: 89px; padding: 0 8px; color: #E9E2F6; border: 1px solid #4D4269; border-right: 0; outline: 0; background: #3F345A; font-size: 10px; font-weight: 700; }
+.export-control .primary-button { border-radius: 0 9px 9px 0; box-shadow: none; }
+.export-control select:focus { border-color: #A98BD9; }
 .ghost-button, .primary-button, .avatar-button, .subtle-button, .square-button, .toolbar-button, .detect-button, .wide-reset { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 0; white-space: nowrap; }
 .ghost-button { padding: 9px 12px; border-radius: 9px; color: #726B85; background: transparent; font-size: 11px; font-weight: 600; }
 .ghost-button:hover, .subtle-button:hover { background: #F0ECF8; color: var(--ink); }
